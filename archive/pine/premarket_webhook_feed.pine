@@ -1,0 +1,213 @@
+//@version=6
+indicator("Premarket Webhook Feed", overlay=true)
+
+// =============================================================================
+// PREMARKET WEBHOOK FEED
+// =============================================================================
+// Purpose: Computes Previous Day High/Low, Overnight High/Low, and Asia/London
+// session ranges, then fires alertcondition() triggers whose alert messages
+// are JSON payloads consumed by webhook_listener.py in the premarket-research
+// pipeline.
+//
+// This script is intentionally self-contained. It does not reference or
+// depend on any other indicator on your chart (including any existing
+// Weekly Range / Previous Day Range scripts you may be running).
+//
+// INSTRUMENT: apply this same script to each of NQ, ES, and YM separately.
+// The "instrument" field in each alert payload is set manually below via
+// the instrumentLabel input, since Pine has no reliable way to map a
+// continuous futures ticker to "NQ"/"ES"/"YM" labels on its own.
+//
+// SESSION TIMES: all session windows are defined in the chart's settings
+// using exchange-local time strings, then converted internally. Adjust
+// the session time inputs if your broker's overnight session boundaries
+// differ from the CME standard used here.
+//
+// ALERT SETUP (do this once per instrument, in TradingView's Alert dialog):
+//   This script uses alert() calls, not alertcondition(). That distinction
+//   matters for how you set the alert up:
+//     - alertcondition() would let you pick a specific named condition
+//       (e.g. "PDH Taken") from a dropdown, with a fixed message template.
+//     - alert() fires programmatically with a dynamic, already-built JSON
+//       string, and ALL alert() calls in a script are triggered by ONE
+//       alert condition: "Any alert() function call".
+//   Steps:
+//   1. Add this indicator to your NQ chart (repeat separately for ES, YM,
+//      each with instrumentLabel set correctly in the inputs).
+//   2. Right-click chart > Add Alert (or use the alarm clock icon).
+//   3. Condition: select this indicator's name, then choose
+//      "Any alert() function call" from the dropdown. Do NOT look for
+//      individual level names here, they won't appear since this script
+//      doesn't use alertcondition().
+//   4. Message field: leave the default placeholder text as-is, or clear
+//      it. It is IGNORED — the actual message sent is whatever string was
+//      passed into the alert() call that fired, which is already valid
+//      JSON built by this script. You do not type JSON into the UI here.
+//   5. Webhook URL: paste your current cloudflared tunnel URL.
+//   6. Frequency / Trigger: this script sets frequency per-call via
+//      alert.freq_once_per_bar_close (hardcoded below), so the UI's
+//      "Alert actions" frequency setting is mostly about how often
+//      TradingView checks, not what already-encoded freq each alert()
+//      call uses internally.
+//   7. Repeat steps 2-6 for each of your three charts (NQ, ES, YM). Each
+//      is a SEPARATE alert pointing at the SAME webhook URL, since the
+//      instrument label is baked into the JSON payload per chart.
+// =============================================================================
+
+// --- Inputs ---
+instrumentLabel = input.string("NQ", title="Instrument Label (NQ / ES / YM)", options=["NQ", "ES", "YM"])
+
+sessionTZ = input.string("America/New_York", title="Session Timezone")
+
+pdhPdlSessionStr   = input.session("0930-1600", title="RTH Session (for Previous Day High/Low)")
+overnightSessionStr = input.session("1800-0930", title="Overnight Session (prior day 18:00 to today 09:30)")
+asiaSessionStr      = input.session("1900-0300", title="Asia Session (ET hours)")
+londonSessionStr    = input.session("0300-0730", title="London Session (ET hours)")
+
+enableAlerts = input.bool(true, title="Enable Webhook Alerts")
+showLevelsOnChart = input.bool(true, title="Plot Levels On Chart")
+
+// --- Session detection ---
+inRTH        = not na(time(timeframe.period, pdhPdlSessionStr, sessionTZ))
+inOvernight  = not na(time(timeframe.period, overnightSessionStr, sessionTZ))
+inAsia       = not na(time(timeframe.period, asiaSessionStr, sessionTZ))
+inLondon     = not na(time(timeframe.period, londonSessionStr, sessionTZ))
+
+// =============================================================================
+// PREVIOUS DAY HIGH / LOW
+// =============================================================================
+// Tracks the prior completed RTH session's high and low.
+
+var float rthHigh = na
+var float rthLow = na
+var float prevDayHigh = na
+var float prevDayLow = na
+var bool pdhTakenToday = false
+var bool pdlTakenToday = false
+
+newRTHSession = inRTH and not inRTH[1]
+rthEnded = not inRTH and inRTH[1]
+
+if newRTHSession
+    rthHigh := high
+    rthLow := low
+    pdhTakenToday := false
+    pdlTakenToday := false
+else if inRTH
+    rthHigh := math.max(rthHigh, high)
+    rthLow := math.min(rthLow, low)
+
+if rthEnded
+    prevDayHigh := rthHigh
+    prevDayLow := rthLow
+
+// Detect a take of the previous day's high/low (first touch only per day)
+pdhTakenNow = not na(prevDayHigh) and high >= prevDayHigh and not pdhTakenToday
+pdlTakenNow = not na(prevDayLow) and low <= prevDayLow and not pdlTakenToday
+
+if pdhTakenNow
+    pdhTakenToday := true
+if pdlTakenNow
+    pdlTakenToday := true
+
+// =============================================================================
+// OVERNIGHT HIGH / LOW
+// =============================================================================
+// Tracks the high/low of the defined overnight window, reset each new
+// overnight session.
+
+var float onHigh = na
+var float onLow = na
+var bool onhFinalizedToday = false
+var bool onlFinalizedToday = false
+
+newOvernightSession = inOvernight and not inOvernight[1]
+overnightEnded = not inOvernight and inOvernight[1]
+
+if newOvernightSession
+    onHigh := high
+    onLow := low
+    onhFinalizedToday := false
+    onlFinalizedToday := false
+else if inOvernight
+    onHigh := math.max(onHigh, high)
+    onLow := math.min(onLow, low)
+
+// =============================================================================
+// ASIA / LONDON SESSION RANGES
+// =============================================================================
+
+var float asiaHigh = na
+var float asiaLow = na
+newAsiaSession = inAsia and not inAsia[1]
+
+if newAsiaSession
+    asiaHigh := high
+    asiaLow := low
+else if inAsia
+    asiaHigh := math.max(asiaHigh, high)
+    asiaLow := math.min(asiaLow, low)
+
+var float londonHigh = na
+var float londonLow = na
+newLondonSession = inLondon and not inLondon[1]
+
+if newLondonSession
+    londonHigh := high
+    londonLow := low
+else if inLondon
+    londonHigh := math.max(londonHigh, high)
+    londonLow := math.min(londonLow, low)
+
+// =============================================================================
+// PLOTTING (optional, on by default)
+// =============================================================================
+
+plot(showLevelsOnChart ? prevDayHigh : na, title="PDH", color=color.new(color.red, 0), style=plot.style_linebr, linewidth=1)
+plot(showLevelsOnChart ? prevDayLow : na, title="PDL", color=color.new(color.green, 0), style=plot.style_linebr, linewidth=1)
+plot(showLevelsOnChart ? onHigh : na, title="ONH", color=color.new(color.orange, 0), style=plot.style_linebr, linewidth=1)
+plot(showLevelsOnChart ? onLow : na, title="ONL", color=color.new(color.blue, 0), style=plot.style_linebr, linewidth=1)
+
+// =============================================================================
+// ALERT PAYLOADS
+// =============================================================================
+// Each alert() call fires a JSON message matching the shape expected by
+// webhook_listener.py: {"instrument": "...", "level_type": "...", "price": ...}
+//
+// alert() calls fire immediately when their condition is true on a script
+// execution; combine with TradingView's "Once Per Bar Close" alert setting
+// to avoid duplicate/repainted triggers intrabar, or "Once Per Bar" if you
+// want the fastest possible notification and can tolerate intrabar repaint.
+
+if enableAlerts and pdhTakenNow
+    alert('{"instrument": "' + instrumentLabel + '", "level_type": "PDH_TAKEN", "price": ' + str.tostring(prevDayHigh) + '}', alert.freq_once_per_bar_close)
+
+if enableAlerts and pdlTakenNow
+    alert('{"instrument": "' + instrumentLabel + '", "level_type": "PDL_TAKEN", "price": ' + str.tostring(prevDayLow) + '}', alert.freq_once_per_bar_close)
+
+if enableAlerts and overnightEnded and not onhFinalizedToday
+    onhFinalizedToday := true
+    alert('{"instrument": "' + instrumentLabel + '", "level_type": "ONH", "price": ' + str.tostring(onHigh) + '}', alert.freq_once_per_bar_close)
+
+if enableAlerts and overnightEnded and not onlFinalizedToday
+    onlFinalizedToday := true
+    alert('{"instrument": "' + instrumentLabel + '", "level_type": "ONL", "price": ' + str.tostring(onLow) + '}', alert.freq_once_per_bar_close)
+
+if enableAlerts and rthEnded
+    alert('{"instrument": "' + instrumentLabel + '", "level_type": "PDH", "price": ' + str.tostring(prevDayHigh) + '}', alert.freq_once_per_bar_close)
+    alert('{"instrument": "' + instrumentLabel + '", "level_type": "PDL", "price": ' + str.tostring(prevDayLow) + '}', alert.freq_once_per_bar_close)
+
+asiaEnded = not inAsia and inAsia[1]
+if enableAlerts and asiaEnded
+    alert('{"instrument": "' + instrumentLabel + '", "level_type": "ASIA_HIGH", "price": ' + str.tostring(asiaHigh) + '}', alert.freq_once_per_bar_close)
+    alert('{"instrument": "' + instrumentLabel + '", "level_type": "ASIA_LOW", "price": ' + str.tostring(asiaLow) + '}', alert.freq_once_per_bar_close)
+
+londonEnded = not inLondon and inLondon[1]
+if enableAlerts and londonEnded
+    alert('{"instrument": "' + instrumentLabel + '", "level_type": "LONDON_HIGH", "price": ' + str.tostring(londonHigh) + '}', alert.freq_once_per_bar_close)
+    alert('{"instrument": "' + instrumentLabel + '", "level_type": "LONDON_LOW", "price": ' + str.tostring(londonLow) + '}', alert.freq_once_per_bar_close)
+
+// Live price snapshot — fires once per bar close, every bar, so the
+// pipeline always has a recent current_price even if no level was crossed.
+if enableAlerts
+    alert('{"instrument": "' + instrumentLabel + '", "level_type": "PRICE_SNAPSHOT", "price": ' + str.tostring(close) + '}', alert.freq_once_per_bar_close)

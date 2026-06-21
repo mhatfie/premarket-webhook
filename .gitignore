@@ -1,0 +1,19 @@
+# Credentials — never commit
+.env
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+*.egg-info/
+
+# Node
+node_modules/
+puppeteer-data/
+
+# Local data outputs
+data/
+logs/
+
+# macOS
+.DS_Store

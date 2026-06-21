@@ -1,0 +1,7 @@
+# Standard library covers the fetch scripts and JSON I/O.
+# anthropic: Claude API calls in run_pipeline.py
+# websockets: CME WebSocket listener in cme_ws_listener.py
+# redis: level storage for Heroku deployment of webhook_listener.py
+anthropic>=0.40.0
+websockets>=12.0
+redis>=5.0.0

@@ -1,0 +1,132 @@
+//@version=6
+indicator("Premarket Webhook Feed - NQ", overlay=true)
+
+// Instrument label hardcoded — do not change.
+instrumentLabel = "NQ"
+
+sessionTZ = input.string("America/New_York", title="Session Timezone")
+
+pdhPdlSessionStr    = input.session("0930-1600", title="RTH Session (for Previous Day High/Low)")
+overnightSessionStr = input.session("1800-0930", title="Overnight Session (prior day 18:00 to today 09:30)")
+asiaSessionStr      = input.session("1900-0300", title="Asia Session (ET hours)")
+londonSessionStr    = input.session("0300-0730", title="London Session (ET hours)")
+
+enableAlerts      = input.bool(true, title="Enable Webhook Alerts")
+showLevelsOnChart = input.bool(true, title="Plot Levels On Chart")
+
+// --- Session detection ---
+inRTH       = not na(time(timeframe.period, pdhPdlSessionStr, sessionTZ))
+inOvernight = not na(time(timeframe.period, overnightSessionStr, sessionTZ))
+inAsia      = not na(time(timeframe.period, asiaSessionStr, sessionTZ))
+inLondon    = not na(time(timeframe.period, londonSessionStr, sessionTZ))
+
+// Previous Day High / Low
+var float rthHigh = na
+var float rthLow = na
+var float prevDayHigh = na
+var float prevDayLow = na
+var bool pdhTakenToday = false
+var bool pdlTakenToday = false
+
+newRTHSession = inRTH and not inRTH[1]
+rthEnded = not inRTH and inRTH[1]
+
+if newRTHSession
+    rthHigh := high
+    rthLow := low
+    pdhTakenToday := false
+    pdlTakenToday := false
+else if inRTH
+    rthHigh := math.max(rthHigh, high)
+    rthLow := math.min(rthLow, low)
+
+if rthEnded
+    prevDayHigh := rthHigh
+    prevDayLow := rthLow
+
+pdhTakenNow = not na(prevDayHigh) and high >= prevDayHigh and not pdhTakenToday
+pdlTakenNow = not na(prevDayLow) and low <= prevDayLow and not pdlTakenToday
+
+if pdhTakenNow
+    pdhTakenToday := true
+if pdlTakenNow
+    pdlTakenToday := true
+
+// Overnight High / Low
+var float onHigh = na
+var float onLow = na
+var bool onhFinalizedToday = false
+var bool onlFinalizedToday = false
+
+newOvernightSession = inOvernight and not inOvernight[1]
+overnightEnded = not inOvernight and inOvernight[1]
+
+if newOvernightSession
+    onHigh := high
+    onLow := low
+    onhFinalizedToday := false
+    onlFinalizedToday := false
+else if inOvernight
+    onHigh := math.max(onHigh, high)
+    onLow := math.min(onLow, low)
+
+// Asia / London Session Ranges
+var float asiaHigh = na
+var float asiaLow = na
+newAsiaSession = inAsia and not inAsia[1]
+
+if newAsiaSession
+    asiaHigh := high
+    asiaLow := low
+else if inAsia
+    asiaHigh := math.max(asiaHigh, high)
+    asiaLow := math.min(asiaLow, low)
+
+var float londonHigh = na
+var float londonLow = na
+newLondonSession = inLondon and not inLondon[1]
+
+if newLondonSession
+    londonHigh := high
+    londonLow := low
+else if inLondon
+    londonHigh := math.max(londonHigh, high)
+    londonLow := math.min(londonLow, low)
+
+// Plotting
+plot(showLevelsOnChart ? prevDayHigh : na, title="PDH", color=color.new(color.red, 0), style=plot.style_linebr, linewidth=1)
+plot(showLevelsOnChart ? prevDayLow : na, title="PDL", color=color.new(color.green, 0), style=plot.style_linebr, linewidth=1)
+plot(showLevelsOnChart ? onHigh : na, title="ONH", color=color.new(color.orange, 0), style=plot.style_linebr, linewidth=1)
+plot(showLevelsOnChart ? onLow : na, title="ONL", color=color.new(color.blue, 0), style=plot.style_linebr, linewidth=1)
+
+// Alert Payloads
+if enableAlerts and pdhTakenNow
+    alert('{"instrument": "NQ", "level_type": "PDH_TAKEN", "price": ' + str.tostring(prevDayHigh) + '}', alert.freq_once_per_bar_close)
+
+if enableAlerts and pdlTakenNow
+    alert('{"instrument": "NQ", "level_type": "PDL_TAKEN", "price": ' + str.tostring(prevDayLow) + '}', alert.freq_once_per_bar_close)
+
+if enableAlerts and overnightEnded and not onhFinalizedToday
+    onhFinalizedToday := true
+    alert('{"instrument": "NQ", "level_type": "ONH", "price": ' + str.tostring(onHigh) + '}', alert.freq_once_per_bar_close)
+
+if enableAlerts and overnightEnded and not onlFinalizedToday
+    onlFinalizedToday := true
+    alert('{"instrument": "NQ", "level_type": "ONL", "price": ' + str.tostring(onLow) + '}', alert.freq_once_per_bar_close)
+
+if enableAlerts and rthEnded
+    alert('{"instrument": "NQ", "level_type": "PDH", "price": ' + str.tostring(prevDayHigh) + '}', alert.freq_once_per_bar_close)
+    alert('{"instrument": "NQ", "level_type": "PDL", "price": ' + str.tostring(prevDayLow) + '}', alert.freq_once_per_bar_close)
+
+asiaEnded = not inAsia and inAsia[1]
+if enableAlerts and asiaEnded
+    alert('{"instrument": "NQ", "level_type": "ASIA_HIGH", "price": ' + str.tostring(asiaHigh) + '}', alert.freq_once_per_bar_close)
+    alert('{"instrument": "NQ", "level_type": "ASIA_LOW", "price": ' + str.tostring(asiaLow) + '}', alert.freq_once_per_bar_close)
+
+londonEnded = not inLondon and inLondon[1]
+if enableAlerts and londonEnded
+    alert('{"instrument": "NQ", "level_type": "LONDON_HIGH", "price": ' + str.tostring(londonHigh) + '}', alert.freq_once_per_bar_close)
+    alert('{"instrument": "NQ", "level_type": "LONDON_LOW", "price": ' + str.tostring(londonLow) + '}', alert.freq_once_per_bar_close)
+
+if enableAlerts
+    alert('{"instrument": "NQ", "level_type": "PRICE_SNAPSHOT", "price": ' + str.tostring(close) + '}', alert.freq_once_per_bar_close)

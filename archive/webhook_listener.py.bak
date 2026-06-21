@@ -1,0 +1,114 @@
+"""
+webhook_listener.py
+
+Runs a tiny local HTTP server that receives TradingView alert webhooks
+and appends/updates structured level data in data/levels.json.
+
+WHY THIS EXISTS:
+TradingView has no public REST API for pulling price data programmatically.
+But it can push data out via alert webhooks. This script is the receiving
+end of that push, so your Pine Script alerts become the data source for
+the rest of the pipeline.
+
+TRADINGVIEW SETUP (do this once):
+1. In each Pine Script (or a small dedicated indicator), add alertcondition()
+   calls for: PDH taken, PDL taken, ONH set, ONL set, current price snapshot.
+2. Create an Alert in TradingView for each, with "Webhook URL" pointing to
+   wherever this script is reachable (e.g. via ngrok if TradingView's
+   servers need to reach your local machine, since TradingView cannot
+   call localhost directly).
+3. Set the alert message to JSON, e.g.:
+   {"instrument": "NQ", "level_type": "PDH_TAKEN", "price": 21450.25, "time": "{{timenow}}"}
+
+NOTE ON LOCAL VS REMOTE:
+TradingView's webhook servers are remote and cannot reach 127.0.0.1 on your
+machine. For local testing, run this listener and POST to it manually with
+curl. For live use, you'll need either:
+  (a) a tunnel tool (ngrok, cloudflared) pointing at this listener, or
+  (b) to run this on a small always-on host (VPS) instead of localhost.
+This script doesn't assume either, it just listens on WEBHOOK_HOST/PORT
+from config/settings.py.
+"""
+
+import json
+import sys
+from datetime import datetime, timezone
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from config.settings import LEVELS_FILE, WEBHOOK_HOST, WEBHOOK_PORT, INSTRUMENTS
+
+VALID_LEVEL_TYPES = {"PDH_TAKEN", "PDL_TAKEN", "ONH", "ONL", "PRICE_SNAPSHOT", "PDH", "PDL"}
+
+
+def load_levels() -> dict:
+    if LEVELS_FILE.exists():
+        with open(LEVELS_FILE, "r") as f:
+            return json.load(f)
+    return {sym: {} for sym in INSTRUMENTS}
+
+
+def save_levels(data: dict) -> None:
+    LEVELS_FILE.parent.mkdir(parents=True, exist_ok=True)
+    with open(LEVELS_FILE, "w") as f:
+        json.dump(data, f, indent=2)
+
+
+class WebhookHandler(BaseHTTPRequestHandler):
+    def do_POST(self):
+        length = int(self.headers.get("Content-Length", 0))
+        raw = self.rfile.read(length)
+
+        try:
+            payload = json.loads(raw)
+        except json.JSONDecodeError:
+            self._respond(400, {"error": "invalid JSON"})
+            return
+
+        instrument = payload.get("instrument")
+        level_type = payload.get("level_type")
+        price = payload.get("price")
+
+        if instrument not in INSTRUMENTS:
+            self._respond(400, {"error": f"unknown instrument '{instrument}'"})
+            return
+        if level_type not in VALID_LEVEL_TYPES:
+            self._respond(400, {"error": f"unknown level_type '{level_type}'"})
+            return
+        if not isinstance(price, (int, float)):
+            self._respond(400, {"error": "price must be numeric"})
+            return
+
+        levels = load_levels()
+        levels.setdefault(instrument, {})
+        levels[instrument][level_type] = price
+        levels[instrument]["last_updated"] = datetime.now(timezone.utc).isoformat()
+        save_levels(levels)
+
+        self._respond(200, {"status": "ok", "stored": {instrument: level_type}})
+
+    def _respond(self, code: int, body: dict):
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.end_headers()
+        self.wfile.write(json.dumps(body).encode())
+
+    def log_message(self, format, *args):
+        # Quieter default logging; replace with proper logging module if needed.
+        sys.stderr.write("%s - %s\n" % (self.address_string(), format % args))
+
+
+def main():
+    server = HTTPServer((WEBHOOK_HOST, WEBHOOK_PORT), WebhookHandler)
+    print(f"Webhook listener running on http://{WEBHOOK_HOST}:{WEBHOOK_PORT}")
+    print(f"Writing levels to {LEVELS_FILE}")
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print("\nShutting down.")
+        server.server_close()
+
+
+if __name__ == "__main__":
+    main()

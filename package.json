@@ -1,0 +1,17 @@
+{
+  "name": "premarket-research",
+  "version": "1.0.0",
+  "type": "module",
+  "description": "ThinkorSwim data listener for premarket pipeline",
+  "scripts": {
+    "listen": "node scripts/tos_listener.mjs"
+  },
+  "dependencies": {
+    "puppeteer-extra": "^3.3.6",
+    "puppeteer-extra-plugin-stealth": "^2.11.2",
+    "tos-wsjson-client": "^0.12.0"
+  },
+  "allowScripts": {
+    "puppeteer@24.43.1": true
+  }
+}
